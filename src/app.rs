@@ -74,6 +74,7 @@ struct App {
     menu: bool,
     dialog: bool,
     quitting: bool,
+    tries: u32,
     failed: Vec<usize>, // hotkeys another program owns
 }
 thread_local!(static APP: RefCell<App> = RefCell::new(App::default()));
@@ -103,6 +104,7 @@ pub fn failed_keys() -> Vec<usize> {
 // ---- window bookkeeping ----
 
 const T_TRIM: usize = 1;
+const T_KEYS: usize = 2;
 fn settle() {
     timer(main_window(), T_TRIM, 1500);
 }
@@ -393,7 +395,35 @@ pub fn open_prefs() {
 
 // ---- hotkeys ----
 
+/// Whoever held a shortcut may let go a moment later (Windows does with PrtSc): try for a few seconds.
+fn chase_keys() {
+    if app(|a| {
+        a.tries = 15;
+        !a.failed.is_empty()
+    }) {
+        timer(main_window(), T_KEYS, 400);
+    }
+}
+fn retry_keys() {
+    let h = main_window();
+    let keys = cfg::read(|c| c.keys);
+    let before = failed_keys();
+    let mut bad = before.clone();
+    bad.retain(|&i| unsafe { RegisterHotKey(Some(h), i as i32 + 1, HOT_KEY_MODIFIERS(keys[i].0) | MOD_NOREPEAT, keys[i].1) }.is_err());
+    let (done, prefs) = app(|a| {
+        a.tries = a.tries.saturating_sub(1);
+        a.failed = bad.clone();
+        (a.tries == 0 || bad.is_empty(), a.prefs)
+    });
+    if done {
+        kill_timer(h, T_KEYS);
+    }
+    if bad != before && !prefs.is_invalid() {
+        redraw(prefs);
+    }
+}
 pub fn unregister_keys() {
+    kill_timer(main_window(), T_KEYS);
     let h = main_window();
     for i in 0..ACTS.len() {
         unsafe {
@@ -474,6 +504,7 @@ pub fn set_snipping(on: bool) {
         let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(KEYBOARD.0 as isize));
     }
     register_keys();
+    chase_keys();
 }
 
 // ---- the hidden main window ----
@@ -661,6 +692,11 @@ impl Win for Main {
                 WM_MBUTTONUP => run(Act::History),
                 _ => {}
             },
+            WM_TIMER if w.0 == T_KEYS => retry_keys(),
+            WM_SETTINGCHANGE => {
+                chase_keys(); // perhaps PrtSc was just given up in Windows Settings
+                return None;
+            }
             WM_TIMER if w.0 == T_TRIM => {
                 kill_timer(h, T_TRIM);
                 trim();
