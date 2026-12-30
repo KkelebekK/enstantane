@@ -15,11 +15,12 @@ struct Prefs {
     page: u8,
     rec: Option<usize>, // shortcut being recorded
     auto: bool,
+    snip: bool, // as it was when the window opened, so the row does not vanish under the pointer
     y: f32,
     id: Id,
 }
 const W: f32 = 720.0;
-const H: f32 = 540.0;
+const H: f32 = 592.0;
 
 pub fn open() -> HWND {
     let m = mon_at(cursor());
@@ -31,7 +32,7 @@ pub fn open() -> HWND {
     }
     let (w, h) = (rw(&q), rh(&q));
     let (x, y) = ((m.work.left + m.work.right - w) / 2, (m.work.top + m.work.bottom - h) / 2);
-    let p = Prefs { ui: Ui::new(k), page: 0, rec: None, auto: app::autostart(), y: 0.0, id: 0 };
+    let p = Prefs { ui: Ui::new(k), page: 0, rec: None, auto: app::autostart(), snip: app::snipping(), y: 0.0, id: 0 };
     let hw = create(Spec { title: &format!("Enstantane · {}", t("Settings")), style, ex: WINDOW_EX_STYLE(0), rect: rc(x, y, x + w, y + h), owner: None }, Box::new(p));
     dress(hw, true);
     unsafe {
@@ -57,6 +58,12 @@ impl Prefs {
             g.text(note, r(q.x, q.y + 27.0 * k, q.w - 60.0 * k, 16.0 * k), 11.0 * k, REG, DIM, Al::L);
         }
         (self.id, q)
+    }
+    fn prtsc(&mut self, h: HWND) {
+        if let Some(v) = self.toggle(t("PrtSc opens Enstantane"), t("Turns off the Windows Snipping Tool on this key. May need signing out once."), !app::snipping()) {
+            app::set_snipping(!v);
+            redraw(h);
+        }
     }
     fn toggle(&mut self, name: &str, note: &str, on: bool) -> Option<bool> {
         let (id, q) = self.row(name, note);
@@ -123,6 +130,9 @@ impl Prefs {
         macro_rules! pick { ($n:expr, $s:expr, $o:expr, $cur:expr, $set:expr) => { if let Some(i) = self.choice(h, $n, $s, $o, $cur) { #[allow(clippy::redundant_closure_call)] ($set)(&mut c, i); ch = true; } } }
         match self.page {
             0 => {
+                if self.snip {
+                    self.prtsc(h); // worth asking on the first page until it is settled
+                }
                 if let Some(v) = self.toggle(t("Start with Windows"), "", self.auto) {
                     app::set_autostart(v);
                     self.auto = app::autostart();
@@ -183,6 +193,7 @@ impl Prefs {
                 tog!(t("Save at 100% size"), t("Shrinks captures from scaled displays to their on-screen size"), downscale);
             }
             4 => {
+                self.prtsc(h);
                 let bad = app::failed_keys();
                 for (i, a) in ACTS.iter().enumerate() {
                     let warn = bad.contains(&i) && self.rec.is_none();
@@ -200,8 +211,6 @@ impl Prefs {
                         ch = true;
                     }
                 }
-                self.y += 6.0 * k;
-                self.ui.g().text(t("If PrtSc opens the Snipping Tool, turn that off in Windows Settings › Accessibility › Keyboard."), r(196.0 * k, self.y, (W - 220.0) * k, 20.0 * k), 11.0 * k, REG, DIM, Al::L);
             }
             5 => {
                 tog!(t("Join lines into one paragraph"), "", join_lines);

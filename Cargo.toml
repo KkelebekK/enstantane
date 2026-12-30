@@ -1,6 +1,6 @@
 [package]
 name = "enstantane"
-version = "1.0.1"
+version = "1.0.2"
 edition = "2021"
 description = "A tiny native screenshot tool for Windows: area, window, screen and scrolling capture, editor, OCR, QR and colour picker."
 license = "MIT"

@@ -45,7 +45,7 @@ A screenshot tool for Windows that stays out of the way. One 1.3 MB exe, no inst
 
 All of them can be changed in the settings, which also tell you when another program already owns one.
 
-If `PrtSc` opens the Snipping Tool instead, turn off *Use the Print screen key to open screen capture* in Windows Settings › Accessibility › Keyboard.
+Windows 11 opens its Snipping Tool on `PrtSc`. Turn on *PrtSc opens Enstantane* in the settings to switch that off; it is the same option as in Windows Settings › Accessibility › Keyboard, and Windows may want you to sign out once before it takes effect.
 
 From a script: `enstantane.exe --area`, `--scroll`, `--full`, `--text`, `--qr`, `--color`, `--edit-last`, `--edit-clipboard`, `--history`, `--settings`, `--quit`, or an image path to open it in the editor.
 

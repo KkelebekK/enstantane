@@ -454,6 +454,28 @@ pub fn set_autostart(on: bool) {
     }
 }
 
+// ---- PrtSc: ours or the Snipping Tool's ----
+
+const KEYBOARD: windows::core::PCWSTR = w!("Control Panel\\Keyboard");
+const SNIP: windows::core::PCWSTR = w!("PrintScreenKeyForSnippingEnabled");
+/// Does Windows open its own tool on PrtSc? Without a stored choice, Windows 11 does.
+pub fn snipping() -> bool {
+    use windows::Win32::System::Registry::*;
+    let (mut v, mut n) = (0u32, 4u32);
+    let ok = unsafe { RegGetValueW(HKEY_CURRENT_USER, KEYBOARD, SNIP, RRF_RT_REG_DWORD, None, Some(&mut v as *mut _ as _), Some(&mut n)).is_ok() };
+    if ok { v != 0 } else { crate::cap::win11() }
+}
+/// The same switch as in Windows Settings › Accessibility › Keyboard.
+pub fn set_snipping(on: bool) {
+    use windows::Win32::System::Registry::*;
+    let v = on as u32;
+    unsafe {
+        let _ = RegSetKeyValueW(HKEY_CURRENT_USER, KEYBOARD, SNIP, REG_DWORD.0, Some(&v as *const _ as _), 4);
+        let _ = SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, WPARAM(0), LPARAM(KEYBOARD.0 as isize));
+    }
+    register_keys();
+}
+
 // ---- the hidden main window ----
 
 pub const WM_APP_GO: u32 = WM_APP + 2;
