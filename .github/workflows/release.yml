@@ -41,7 +41,8 @@ jobs:
           rustup toolchain install "$RUST-x86_64-pc-windows-gnullvm" --profile minimal --force-non-host
           rustup default "$RUST-x86_64-pc-windows-gnullvm" --force-non-host
       - name: Test
-        run: cargo test --locked
+        # The runner has no graphics card, and films_play_back needs one. It runs before a version is tagged.
+        run: cargo test --locked -- --skip films_play_back
       - name: Build
         run: cargo build --release --locked
       - name: Publish

@@ -1,5 +1,5 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
-//! Enstantane: a small native screenshot tool for Windows.
+//! Enstantane: a small native screenshot and recording tool for Windows.
 mod app;
 mod cap;
 mod cfg;
@@ -14,6 +14,8 @@ mod out;
 mod pin;
 mod preview;
 mod prefs;
+mod rec;
+mod recbar;
 mod scroll;
 mod select;
 mod sys;
@@ -43,9 +45,15 @@ fn dark_menus() {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let raw: Vec<_> = std::env::args_os().skip(1).collect();
+    if raw.first().is_some_and(|a| a == "--rec-worker") {
+        std::process::exit(rec::worker(&raw[1..]));
+    }
+    unsafe {
         let _ = OleInitialize(None);
     }
     cfg::load();

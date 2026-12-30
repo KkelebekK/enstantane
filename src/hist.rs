@@ -24,8 +24,10 @@ struct Item {
     path: PathBuf,
     at: SystemTime,
     scale: f32,
+    film: Option<(PathBuf, u32)>, // a recording: where it is and how many seconds
 }
 /// Newest first. Names are `<unix ms>_<scale %>.png`, with `<same>.jpg` thumbnails.
+/// Recordings stay where they were saved; their `.rec` file holds the length and the path.
 fn list() -> Vec<Item> {
     let mut v: Vec<Item> = std::fs::read_dir(dir())
         .into_iter()
@@ -35,8 +37,16 @@ fn list() -> Vec<Item> {
             let path = e.path();
             let n = path.file_stem()?.to_str()?.to_string();
             let (ms, sc) = n.split_once('_')?;
-            (path.extension()? == "png").then_some(())?;
-            Some(Item { at: UNIX_EPOCH + Duration::from_millis(ms.parse().ok()?), scale: sc.parse::<f32>().ok()? / 100.0, path })
+            let film = match path.extension()?.to_str()? {
+                "png" => None,
+                "rec" => {
+                    let s = std::fs::read_to_string(&path).ok()?;
+                    let (secs, p) = s.split_once('\n')?;
+                    Some((p.into(), secs.parse().ok()?))
+                }
+                _ => return None,
+            };
+            Some(Item { film, at: UNIX_EPOCH + Duration::from_millis(ms.parse().ok()?), scale: sc.parse::<f32>().ok()? / 100.0, path })
         })
         .collect();
     v.sort_by(|a, b| b.at.cmp(&a.at));
@@ -53,8 +63,7 @@ pub fn add(s: &Shot) {
         return;
     }
     let (s, d) = (s.clone(), dir());
-    let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
-    let p = d.join(format!("{ms}_{}.png", (s.scale * 100.0) as u32));
+    let p = fresh(s.scale, "png");
     let me = Arc::downgrade(&s.img);
     {
         let mut k = kept();
@@ -76,14 +85,33 @@ pub fn add(s: &Shot) {
                 return;
             }
         }
-        let mut sum = 0;
-        for (n, i) in list().iter().enumerate() {
-            sum += i.path.metadata().map(|m| m.len()).unwrap_or(0);
-            if n >= MAX || (n > 0 && sum > MAX_BYTES) {
-                drop_item(i);
-            }
-        }
+        prune();
     });
+}
+fn fresh(scale: f32, ext: &str) -> PathBuf {
+    let ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis();
+    dir().join(format!("{ms}_{}.{ext}", (scale * 100.0) as u32))
+}
+fn prune() {
+    let mut sum = 0;
+    for (n, i) in list().iter().enumerate() {
+        sum += i.path.metadata().map(|m| m.len()).unwrap_or(0);
+        if n >= MAX || (n > 0 && sum > MAX_BYTES) {
+            drop_item(i);
+        }
+    }
+}
+/// Remember a recording: its thumbnail and where it is, not the video itself.
+pub fn add_film(s: &Shot, film: &std::path::Path, secs: u32) {
+    if !cfg::read(|c| c.history) {
+        return;
+    }
+    let p = fresh(s.scale, "rec");
+    let _ = std::fs::create_dir_all(dir());
+    let _ = s.img.thumb(360, 240).jpeg(&p.with_extension("jpg"), 0.85);
+    let _ = std::fs::write(&p, format!("{secs}\n{}", film.display()));
+    kept().push((Arc::downgrade(&s.img), p));
+    prune();
 }
 /// Captures still open somewhere and where their history copy lives.
 static KEPT: Mutex<Vec<(Weak<Img>, PathBuf)>> = Mutex::new(vec![]);
@@ -110,7 +138,7 @@ fn load(i: &Item) -> Option<Shot> {
     Some(Shot { img: Arc::new(img), scale: i.scale, at: rc(x, y, x + w, y + h) })
 }
 pub fn latest() -> Option<Shot> {
-    list().first().and_then(load)
+    list().iter().find(|i| i.film.is_none()).and_then(load)
 }
 
 struct Hist {
@@ -168,7 +196,7 @@ impl Win for Hist {
                 let view = r(0.0, 54.0 * k, wd, hg - 60.0 * k);
                 self.scroll = self.scroll.clamp(0.0, (self.items.len() as f32 * row - view.h).max(0.0));
                 if self.items.is_empty() {
-                    self.ui.g().text(t("Take a screenshot to find it here"), view, 13.0 * k, REG, DIM, Al::C);
+                    self.ui.g().text(t("Your screenshots and recordings appear here"), view, 13.0 * k, REG, DIM, Al::C);
                 }
                 self.ui.g().clip(view);
                 for i in 0..self.items.len() {
@@ -191,10 +219,14 @@ impl Win for Hist {
                         g.image(&b, r((c.cx() - iw / 2.0).round(), (c.cy() - ih / 2.0).round(), iw, ih), None, 1.0, false);
                     }
                     let tx = c.right() + 14.0 * k;
-                    g.text(t("Screenshot"), r(tx, q.y + 14.0 * k, 160.0 * k, 20.0 * k), 13.0 * k, SEMI, INK, Al::L);
-                    g.text(&ago(it.at), r(tx, q.y + 35.0 * k, 160.0 * k, 18.0 * k), 11.5 * k, REG, DIM, Al::L);
+                    let (name, when, open) = match &it.film {
+                        None => (t("Screenshot"), ago(it.at), (0xE70F, t("Edit"))),
+                        Some((_, s)) => (t("Recording"), format!("{} · {}", crate::recbar::clock(*s as u64), ago(it.at)), (0xE768, t("Play"))),
+                    };
+                    g.text(name, r(tx, q.y + 14.0 * k, 160.0 * k, 20.0 * k), 13.0 * k, SEMI, INK, Al::L);
+                    g.text(&when, r(tx, q.y + 35.0 * k, 160.0 * k, 18.0 * k), 11.5 * k, REG, DIM, Al::L);
                     let mut x = q.right() - 40.0 * k;
-                    for (n, ic, tip) in [(3u32, 0xE74D, t("Remove")), (2, 0xE8C8, t("Copy")), (1, 0xE70F, t("Edit"))] {
+                    for (n, ic, tip) in [(3u32, 0xE74D, t("Remove")), (2, 0xE8C8, t("Copy")), (1, open.0, open.1)] {
                         if self.ui.icon_btn(id + n, r(x, q.cy() - 16.0 * k, 32.0 * k, 32.0 * k), ic, tip, false, true) {
                             act = Some((i, n));
                         }
@@ -219,10 +251,26 @@ impl Win for Hist {
                     }
                     redraw(h);
                 } else if let Some((i, a)) = act {
+                    let film = self.items[i].0.film.as_ref().map(|f| f.0.clone());
                     match a {
                         3 => {
                             drop_item(&self.items.remove(i).0);
                             redraw(h);
+                        }
+                        _ if film.as_ref().is_some_and(|p| !p.exists()) => {
+                            drop_item(&self.items.remove(i).0);
+                            redraw(h);
+                            crate::preview::toast(t("The file is gone"), None);
+                        }
+                        2 if film.is_some() => {
+                            if out::copy_file(h, &film.unwrap()) {
+                                crate::preview::toast(t("Recording copied"), None);
+                            }
+                            close(h);
+                        }
+                        _ if film.is_some() => {
+                            close(h);
+                            out::open(&film.unwrap().to_string_lossy());
                         }
                         2 => {
                             if let Some(s) = load(&self.items[i].0) {

@@ -23,6 +23,7 @@ pub enum Tool {
     Color,
     Scroll,
     Qr,
+    Rec,
 }
 
 #[derive(Clone)]
@@ -44,8 +45,9 @@ pub enum Act {
     EditLast,
     EditClip,
     History,
+    Rec,
 }
-pub const ACTS: [(Act, &str, &str); 9] = [
+pub const ACTS: [(Act, &str, &str); 10] = [
     (Act::Area, "Screenshot", "area"),
     (Act::Scroll, "Scrolling capture", "scroll"),
     (Act::Full, "Full screen", "full"),
@@ -55,7 +57,10 @@ pub const ACTS: [(Act, &str, &str); 9] = [
     (Act::EditLast, "Edit latest screenshot", "edit-last"),
     (Act::EditClip, "Edit clipboard image", "edit-clipboard"),
     (Act::History, "Recent captures", "history"),
+    (Act::Rec, "Screen recording", "record"),
 ];
+/// The order people see.
+pub const ORDER: [usize; 10] = [0, 9, 1, 2, 3, 4, 5, 6, 7, 8];
 
 #[derive(Default)]
 struct App {
@@ -64,6 +69,7 @@ struct App {
     count: HWND,
     pending: Option<Act>,
     scroll: HWND,
+    rec: HWND,
     preview: HWND,
     toast: HWND,
     prefs: HWND,
@@ -119,6 +125,37 @@ pub fn scroll_closed() {
     app(|a| a.scroll = HWND::default());
     settle();
 }
+pub fn recording() -> bool {
+    app(|a| !a.rec.is_invalid())
+}
+pub fn rec_opened(h: HWND) {
+    app(|a| a.rec = h);
+    hide_own(true); // until the recording ends
+}
+pub fn rec_closed() {
+    let quitting = app(|a| {
+        a.rec = HWND::default();
+        a.quitting
+    });
+    hide_own(false);
+    settle();
+    if quitting {
+        quit();
+    }
+}
+/// A finished recording: remember it and offer what to do next.
+pub fn filmed(s: Shot, path: std::path::PathBuf, secs: u32) {
+    crate::hist::add_film(&s, &path, secs);
+    if app(|a| a.quitting) {
+        return;
+    }
+    let p = app(|a| std::mem::take(&mut a.preview));
+    if !p.is_invalid() {
+        close(p);
+    }
+    let h = preview::open_film(s, path, secs);
+    app(|a| a.preview = h);
+}
 pub fn preview_closed(h: HWND) {
     app(|a| if a.preview == h { a.preview = HWND::default() });
     settle();
@@ -137,14 +174,22 @@ pub fn close_toast() {
     }
 }
 pub fn pin_opened(h: HWND) {
-    app(|a| a.pins.push(h))
+    app(|a| a.pins.push(h));
+    keep_out(h);
+}
+/// A window opened in the middle of a recording stays out of it, like the others.
+fn keep_out(h: HWND) {
+    if recording() && cfg::read(|c| c.hide_own) {
+        hide_from_capture(h, true);
+    }
 }
 pub fn pin_closed(h: HWND) {
     app(|a| a.pins.retain(|p| *p != h));
     settle();
 }
 pub fn editor_opened(h: HWND) {
-    app(|a| a.editors.push(h))
+    app(|a| a.editors.push(h));
+    keep_out(h);
 }
 pub fn editor_closed(h: HWND) {
     let more = app(|a| {
@@ -168,13 +213,15 @@ pub fn hist_closed() {
 
 /// Keep editors, pins and settings out of the next capture. Costs nothing when none are open.
 pub fn hide_own(on: bool) {
-    if !cfg::read(|c| c.hide_own) {
+    // The setting may have been switched off since: showing them again always works.
+    if on && !cfg::read(|c| c.hide_own) {
         return;
     }
     let v: Vec<HWND> = app(|a| a.pins.iter().chain(&a.editors).chain([&a.prefs, &a.hist]).copied().filter(|h| !h.is_invalid()).collect());
     if v.is_empty() {
         return;
     }
+    let on = on || recording();
     v.iter().for_each(|h| hide_from_capture(*h, on));
     if on {
         unsafe {
@@ -186,9 +233,13 @@ pub fn hide_own(on: bool) {
 
 /// Hand memory back once nothing is on screen.
 fn trim() {
+    let rec = app(|a| a.rec);
     let busy = app(|a| [a.sel, a.count, a.scroll, a.preview, a.toast, a.prefs, a.hist].iter().any(|h| !h.is_invalid()) || !a.pins.is_empty() || !a.editors.is_empty());
     if busy {
         return; // closing the last window asks again
+    }
+    if !rec.is_invalid() {
+        unsafe { SendMessageW(rec, crate::recbar::WM_APP_FRESH, None, None) }; // its picture belongs to what goes next
     }
     crate::gfx::release_all();
     unsafe {
@@ -199,7 +250,13 @@ fn trim() {
 // ---- actions ----
 
 pub fn run(act: Act) {
-    let (sel, count, scroll) = app(|a| (a.sel, a.count, a.scroll));
+    let (sel, count, scroll, rec) = app(|a| (a.sel, a.count, a.scroll, a.rec));
+    if act == Act::Rec && !rec.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(rec), WM_CLOSE, WPARAM(0), LPARAM(0)); // the same shortcut stops it
+        }
+        return;
+    }
     if !sel.is_invalid() {
         return;
     }
@@ -239,6 +296,7 @@ pub fn run(act: Act) {
             if h.is_invalid() {
                 let h = crate::hist::open();
                 app(|a| a.hist = h);
+                keep_out(h);
             } else {
                 close(h);
             }
@@ -281,6 +339,7 @@ fn go(act: Act) {
     }
     let (tool, palette) = match act {
         Act::Scroll => (Tool::Scroll, cfg::read(|c| c.palette)),
+        Act::Rec => (Tool::Rec, cfg::read(|c| c.palette)),
         Act::Text => (Tool::Text, false),
         Act::Qr => (Tool::Qr, false),
         Act::Color => (Tool::Color, false),
@@ -388,6 +447,7 @@ pub fn open_prefs() {
     if h.is_invalid() {
         let h = crate::prefs::open();
         app(|a| a.prefs = h);
+        keep_out(h);
     } else {
         focus(h);
     }
@@ -549,51 +609,57 @@ pub fn start() -> HWND {
 
 fn menu(h: HWND) {
     let keys = cfg::read(|c| c.keys);
-    let label: Vec<String> = ACTS.iter().zip(keys).map(|(a, k)| if k.1 == 0 { t(a.1).to_string() } else { format!("{}\t{}", t(a.1), key_name(k)) }).collect();
-    let delay = cfg::read(|c| c.delay);
-    let d = |n: u8| format!("{}: {n} {}", t("Delay"), t("s"));
-    let (d3, d5, d10) = (d(3), d(5), d(10));
+    let label = |i: usize| {
+        let n = if ACTS[i].0 == Act::Rec && recording() { t("Stop recording") } else { t(ACTS[i].1) };
+        if keys[i].1 == 0 { n.to_string() } else { format!("{n}\t{}", key_name(keys[i])) }
+    };
+    let now = cfg::read(|c| c.delay);
     let pins = !pins().is_empty();
-    let mut v: Vec<(&str, bool, bool)> = vec![];
-    for (i, l) in label.iter().enumerate() {
+    // (what to do, label, checked, enabled); the first ten are `ACTS`
+    let mut v: Vec<(usize, String, bool, bool)> = vec![];
+    let line = || (99, "-".to_string(), false, true);
+    for i in ORDER {
         if i == 6 {
-            v.push(("-", false, true));
+            v.push(line());
         }
-        v.push((l, false, true));
+        v.push((i, label(i), false, true));
     }
-    v.push((t("Open image…"), false, true)); // 10
-    v.push((t("Open the screenshots folder"), false, true));
-    v.push(("-", false, true));
-    v.push((&d3, delay == 3, true)); // 13
-    v.push((&d5, delay == 5, true));
-    v.push((&d10, delay == 10, true));
-    v.push(("-", false, true));
-    v.push((t("Make pins clickable again"), false, pins)); // 17
-    v.push((t("Close all pins"), false, pins));
-    v.push(("-", false, true));
-    v.push((t("Settings…"), false, true)); // 20
-    v.push((t("Quit"), false, true));
+    v.push((20, t("Open image…").into(), false, true));
+    v.push((21, t("Open the screenshots folder").into(), false, true));
+    v.push((22, t("Open the recordings folder").into(), false, true));
+    v.push(line());
+    for n in [3u8, 5, 10] {
+        v.push((30 + n as usize, format!("{}: {n} {}", t("Delay"), t("s")), now == n, true));
+    }
+    v.push(line());
+    v.push((23, t("Make pins clickable again").into(), false, pins));
+    v.push((24, t("Close all pins").into(), false, pins));
+    v.push(line());
+    v.push((25, t("Settings…").into(), false, true));
+    v.push((26, t("Quit").into(), false, true));
     unsafe {
         let _ = SetForegroundWindow(h);
     }
-    let Some(i) = crate::ui::menu(h, &v, None) else { return };
-    match i {
-        0..=5 => unsafe {
+    let items: Vec<(&str, bool, bool)> = v.iter().map(|x| (x.1.as_str(), x.2, x.3)).collect();
+    let Some(i) = crate::ui::menu(h, &items, None) else { return };
+    match v[i].0 {
+        i @ (6..=8) => run(ACTS[i].0),
+        i @ (0..=5 | 9) => unsafe {
             // give the menu a moment to disappear from the screen
             std::thread::sleep(std::time::Duration::from_millis(120));
             let _ = PostMessageW(Some(main_window()), WM_APP_RUN, WPARAM(i), LPARAM(0));
         },
-        7..=9 => run(ACTS[i - 1].0),
-        10 => aside(1),
-        11 => out::open(&out::folder().to_string_lossy()),
-        13..=15 => {
-            let n = [3, 5, 10][i - 13];
+        20 => aside(1),
+        21 => out::open(&out::folder().to_string_lossy()),
+        22 => out::open(&out::film_folder().to_string_lossy()),
+        n @ 33..=40 => {
+            let n = n as u8 - 30;
             cfg::set(|c| c.delay = if c.delay == n { 0 } else { n });
         }
-        17 => crate::app::pins().into_iter().for_each(|p| crate::pin::set_through(p, false)),
-        18 => crate::app::pins().into_iter().for_each(close),
-        20 => open_prefs(),
-        21 => quit(),
+        23 => crate::app::pins().into_iter().for_each(|p| crate::pin::set_through(p, false)),
+        24 => crate::app::pins().into_iter().for_each(close),
+        25 => open_prefs(),
+        26 => quit(),
         _ => {}
     }
 }
@@ -641,6 +707,13 @@ pub fn stay() {
 pub fn quit() {
     app(|a| a.quitting = true);
     let editors = app(|a| a.editors.clone());
+    let rec = app(|a| a.rec);
+    if !rec.is_invalid() {
+        unsafe {
+            let _ = PostMessageW(Some(rec), WM_CLOSE, WPARAM(0), LPARAM(0)); // finish the file, then come back here
+        }
+        return;
+    }
     if let Some(e) = editors.first() {
         // let the editor ask about unsaved work instead of dropping it
         focus(*e);
@@ -687,7 +760,7 @@ impl Win for Main {
                 return Some(1);
             }
             WM_TRAY => match l.0 as u32 {
-                WM_LBUTTONUP => run(Act::Area),
+                WM_LBUTTONUP => run(if recording() { Act::Rec } else { Act::Area }),
                 WM_RBUTTONUP => aside(0),
                 WM_MBUTTONUP => run(Act::History),
                 _ => {}

@@ -81,6 +81,9 @@ pub fn open(tool: Tool, palette: bool) -> Option<HWND> {
     let ex = WS_EX_TOPMOST | WS_EX_TOOLWINDOW | if live { WS_EX_LAYERED } else { WINDOW_EX_STYLE(0) };
     let h = create(Spec { title: "Enstantane", style: WS_POPUP, ex, rect: vs, owner: None }, Box::new(s));
     dress(h, false);
+    if app::recording() {
+        hide_from_capture(h, true);
+    }
     unsafe {
         let none = 1i32; // DWMWCP_DONOTROUND
         let _ = windows::Win32::Graphics::Dwm::DwmSetWindowAttribute(h, windows::Win32::Graphics::Dwm::DWMWA_WINDOW_CORNER_PREFERENCE, &none as *const _ as _, 4);
@@ -174,20 +177,24 @@ impl Sel {
         rc(x, y, x + s, y + s + bar)
     }
     fn tools(&self) -> Vec<(Tool, u32, &'static str)> {
-        vec![
+        let mut v = vec![
             (Tool::Shot, 0xE722, t("Screenshot")),
             (Tool::Text, 0xE8D2, t("Copy text")),
             (Tool::Color, 0xEF3C, t("Colour")),
             (Tool::Scroll, 0xE74B, t("Scrolling")),
             (Tool::Qr, 0xED14, t("QR code")),
-        ]
+        ];
+        if !app::recording() {
+            v.insert(1, (Tool::Rec, 0xE714, t("Record")));
+        }
+        v
     }
     fn pal_box(&self) -> RECT {
         if self.drag.is_some() {
             return RECT::default();
         }
         let k = self.mon.scale;
-        let w = if self.palette { 5.0 * 92.0 + 24.0 } else { 440.0 };
+        let w = if self.palette { self.tools().len() as f32 * 92.0 + 24.0 } else { 440.0 };
         let h = if self.palette { 104.0 } else { 40.0 };
         let (w, h) = ((w * k) as i32, (h * k) as i32);
         let m = &self.mon.rect;
@@ -196,11 +203,12 @@ impl Sel {
         rc(x, y, x + w, y + h)
     }
     fn pill_box(&self) -> RECT {
-        if self.drag.is_some() || self.tool != Tool::Shot || !self.palette {
+        let rec = self.tool == Tool::Rec;
+        if self.drag.is_some() || !(rec || (self.tool == Tool::Shot && self.palette)) {
             return RECT::default();
         }
         let k = self.mon.scale;
-        let (w, h) = ((150.0 * k) as i32, (32.0 * k) as i32);
+        let (w, h) = ((if rec { 150.0 + 2.0 * 168.0 } else { 150.0 } * k) as i32, (32.0 * k) as i32);
         let m = &self.mon.work;
         let x = (m.left + m.right - w) / 2;
         rc(x, m.top + (14.0 * k) as i32, x + w, m.top + (14.0 * k) as i32 + h)
@@ -383,7 +391,27 @@ impl Sel {
         let k = self.mon.scale;
         let p = self.pill_box();
         if rw(&p) > 0 {
-            let q = r(p.left as f32, p.top as f32, rw(&p) as f32, rh(&p) as f32);
+            if self.tool == Tool::Rec {
+                let c = cfg::get();
+                for (i, (on, ic, name)) in [(c.rec_sound, 0xE767, t("Computer sound")), (c.rec_mic, 0xE720, t("Microphone"))].into_iter().enumerate() {
+                    let q = r(p.left as f32 + (158.0 + i as f32 * 168.0) * k, p.top as f32, 160.0 * k, rh(&p) as f32);
+                    let id = 51 + i as u32;
+                    let hot = self.ui.is_hot(id);
+                    let g = self.ui.g();
+                    let ink = if on { INK } else { C(0xFFFFFF, 0.55) };
+                    g.fill_rr(q, q.h / 2.0, C(if hot { 0x34373E } else { 0x1D1F23 }, 0.94));
+                    if on {
+                        g.fill_rr(q, q.h / 2.0, C(BLUE, 0.4));
+                    }
+                    g.stroke_rr(q.grow(-0.5), q.h / 2.0, 1.0, C(0xFFFFFF, 0.14));
+                    let l = layout(&format!("{name}: {}", if on { t("on") } else { t("off") }), 12.0 * k, SEMI, 0.0);
+                    let x = q.cx() - (l.w + 22.0 * k) / 2.0;
+                    g.icon(ic, r(x, q.y, 16.0 * k, q.h), 13.0 * k, ink);
+                    g.draw_text(&l, (x + 22.0 * k, q.cy() - l.h / 2.0), ink);
+                    self.ui.hit(id, q);
+                }
+            }
+            let q = r(p.left as f32, p.top as f32, 150.0 * k, rh(&p) as f32);
             let hot = self.ui.is_hot(50);
             let g = self.ui.g();
             g.fill_rr(q, q.h / 2.0, C(if hot { 0x34373E } else { 0x1D1F23 }, 0.94));
@@ -410,6 +438,7 @@ impl Sel {
             (Tool::Color, _) => t("Click copies the colour · C copies and stays"),
             (Tool::Scroll, _) => t("Drag only the part of the page that moves"),
             (Tool::Qr, _) => t("Drag over a QR code"),
+            (Tool::Rec, _) => t("Record: drag an area · Click a window · Enter: whole screen"),
         };
         if self.palette {
             for (i, (tool, icon, name)) in self.tools().into_iter().enumerate() {
@@ -443,6 +472,13 @@ impl Sel {
         self.track();
         self.full(h);
     }
+    fn sound(&mut self, h: HWND, mic: bool) {
+        cfg::set(|c| {
+            let v = if mic { &mut c.rec_mic } else { &mut c.rec_sound };
+            *v = !*v;
+        });
+        self.update(h, true);
+    }
     fn full(&mut self, h: HWND) {
         let d = rc(0, 0, self.img.w, self.img.h);
         self.paint(&d);
@@ -469,6 +505,11 @@ impl Sel {
             self.leave(h);
             return crate::scroll::open(at);
         }
+        if self.tool == Tool::Rec {
+            app::remember_area(at);
+            self.leave(h);
+            return crate::recbar::open(0, at);
+        }
         let img = if self.live {
             self.leave(h);
             unsafe {
@@ -491,6 +532,10 @@ impl Sel {
         if self.tool == Tool::Scroll {
             self.leave(h);
             return crate::scroll::open(at);
+        }
+        if self.tool == Tool::Rec {
+            self.leave(h);
+            return crate::recbar::open(w.hwnd, at);
         }
         let flat = self.img.crop(&inter(&w.rect, &rc(0, 0, self.img.w, self.img.h)));
         self.leave(h);
@@ -597,9 +642,11 @@ impl Win for Sel {
                     if was == self.ui.hot {
                         match was {
                             50 => self.whole(h),
-                            60..=64 => {
-                                let tool = self.tools()[was as usize - 60].0;
-                                self.set_tool(h, tool);
+                            51 | 52 => self.sound(h, was == 52),
+                            60..=65 => {
+                                if let Some(t) = self.tools().get(was as usize - 60) {
+                                    self.set_tool(h, t.0);
+                                }
                             }
                             _ => {}
                         }
@@ -675,10 +722,12 @@ impl Win for Sel {
                             let _ = SetCursorPos(p.x + dx, p.y + dy);
                         }
                     }
-                    VIRTUAL_KEY(k @ 0x31..=0x35) if !again => {
-                        let tool = self.tools()[(k - 0x31) as usize].0;
-                        self.set_tool(h, tool);
+                    VIRTUAL_KEY(k @ 0x31..=0x36) if !again => {
+                        if let Some(t) = self.tools().get((k - 0x31) as usize) {
+                            self.set_tool(h, t.0);
+                        }
                     }
+                    VIRTUAL_KEY(k @ (0x41 | 0x4D)) if !again && self.tool == Tool::Rec => self.sound(h, k == 0x4D),
                     VIRTUAL_KEY(0x53) if !again && self.palette => {
                         let tool = if self.tool == Tool::Scroll { Tool::Shot } else { Tool::Scroll };
                         self.set_tool(h, tool);

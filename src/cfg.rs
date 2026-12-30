@@ -21,13 +21,16 @@ impl Val for String {
 }
 /// (modifiers, virtual key); 0 = unset
 pub type Key = (u32, u32);
-impl Val for [Key; 9] {
+impl Val for [Key; 10] {
     fn put(&self) -> String {
         self.iter().map(|k| format!("{}+{}", k.0, k.1)).collect::<Vec<_>>().join(",")
     }
     fn get(s: &str) -> Option<Self> {
         let v: Vec<Key> = s.split(',').filter_map(|k| k.split_once('+').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))).collect();
-        v.try_into().ok()
+        // Files from before a shortcut existed: it gets its usual keys.
+        let mut out = KEYS;
+        (v.len() >= 9).then(|| out.iter_mut().zip(v).for_each(|(o, k)| *o = k))?;
+        Some(out)
     }
 }
 #[derive(Clone, PartialEq, Debug, Default)]
@@ -69,12 +72,13 @@ macro_rules! cfg { ($($n:ident : $t:ty = $d:expr),* $(,)?) => {
 } }
 
 const CAS: u32 = 1 | 2 | 4; // Alt+Ctrl+Shift
+// area, scrolling, full screen, text, QR, colour, edit latest, edit clipboard, history, recording
+const KEYS: [Key; 10] = [(0, 0x2C), (2, 0x2C), (4, 0x2C), (CAS, 0x54), (CAS, 0x51), (CAS, 0x43), (CAS, 0x45), (CAS, 0x56), (CAS, 0x48), (CAS, 0x52)];
 cfg! {
     first_run: bool = true,
     history: bool = true,
     lang: u8 = 0,                 // 0 system, 1 English, 2 Turkish
-    // area, scrolling, full screen, text, QR, colour, edit latest, edit clipboard, history
-    keys: [Key; 9] = [(0, 0x2C), (2, 0x2C), (4, 0x2C), (CAS, 0x54), (CAS, 0x51), (CAS, 0x43), (CAS, 0x45), (CAS, 0x56), (CAS, 0x48)],
+    keys: [Key; 10] = KEYS,
     palette: bool = true,
     freeze: bool = true,
     hide_own: bool = true,
@@ -85,6 +89,11 @@ cfg! {
     auto_scroll: bool = false,
     loupe: bool = false,
     loupe_zoom: f32 = 1.0,
+    rec_60: bool = true,          // frames per second: 60, else 30
+    rec_sound: bool = true,
+    rec_mic: bool = false,
+    rec_pointer: bool = true,
+    rec_count: u8 = 3,
     action: u8 = 0,               // 0 ask, 1 save, 2 save & copy, 3 copy, 4 edit
     auto_copy: bool = false,
     image_only: bool = false,

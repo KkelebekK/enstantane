@@ -117,10 +117,7 @@ pub fn copy_image(owner: HWND, img: &Img, scale: f32) -> bool {
         }
         let ok = c.put(CF_DIBV5.0 as u32, &parts) || ok;
         if let Some(f) = file {
-            let df = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
-            let mut names = wide(&f.to_string_lossy());
-            names.push(0);
-            c.put(CF_HDROP.0 as u32, &[raw(&df), raw16(&names)]);
+            put_file(&c, &f);
         }
         ok
     }
@@ -243,7 +240,16 @@ fn free(dir: &Path, name: &str, ext: &str) -> PathBuf {
 /// Write to the configured folder. The auto number only advances on success.
 pub fn save(img: &Img, scale: f32) -> std::io::Result<PathBuf> {
     let c = cfg::get();
-    let mut dir = folder();
+    let p = place(folder(), &default_name(), if c.jpeg { "jpg" } else { "png" })?;
+    save_to(img, scale, &p)?;
+    if c.name.contains("%#") {
+        cfg::set(|c| c.number = c.number.saturating_add(1));
+    }
+    Ok(p)
+}
+/// A free name in the folder, below the subfolder from the settings.
+fn place(mut dir: PathBuf, name: &str, ext: &str) -> std::io::Result<PathBuf> {
+    let c = cfg::get();
     for part in expand(&c.subfolder, c.number).split(['/', '\\']) {
         let part = clean(part);
         if !part.is_empty() && part != "." && part != ".." {
@@ -251,12 +257,39 @@ pub fn save(img: &Img, scale: f32) -> std::io::Result<PathBuf> {
         }
     }
     std::fs::create_dir_all(&dir)?;
-    let p = free(&dir, &default_name(), if c.jpeg { "jpg" } else { "png" });
-    save_to(img, scale, &p)?;
-    if c.name.contains("%#") {
-        cfg::set(|c| c.number = c.number.saturating_add(1));
+    Ok(free(&dir, name, ext))
+}
+/// Recordings go to the chosen folder, or to Videos\\Enstantane.
+pub fn film_folder() -> PathBuf {
+    if cfg::read(|c| !c.folder.is_empty()) {
+        return folder();
     }
-    Ok(p)
+    let Some(p) = known(&FOLDERID_Videos).map(|p| p.join("Enstantane")) else { return folder() };
+    let _ = std::fs::create_dir_all(&p);
+    p
+}
+pub fn film_path() -> std::io::Result<PathBuf> {
+    let name = clean(&expand(&format!("{} %year-%mo-%d %h.%mi.%s", crate::lang::t("Recording")), 0));
+    place(film_folder(), &name, "mp4")
+}
+/// A name for a throwaway file that does not exist yet.
+pub fn temp_name(name: &str, ext: &str) -> PathBuf {
+    let _ = std::fs::create_dir_all(temp_dir());
+    free(&temp_dir(), name, ext)
+}
+/// Put an existing file on the clipboard, as Explorer does.
+pub fn copy_file(owner: HWND, p: &Path) -> bool {
+    let Some(c) = Clip::open(owner) else { return false };
+    unsafe {
+        let _ = EmptyClipboard();
+    }
+    put_file(&c, p)
+}
+fn put_file(c: &Clip, p: &Path) -> bool {
+    let df = DROPFILES { pFiles: size_of::<DROPFILES>() as u32, fWide: true.into(), ..Default::default() };
+    let mut names = wide(&p.to_string_lossy());
+    names.push(0);
+    c.put(CF_HDROP.0 as u32, &[raw(&df), raw16(&names)])
 }
 pub fn save_to(img: &Img, scale: f32, p: &Path) -> std::io::Result<()> {
     let small = downscaled(img, scale);
@@ -386,7 +419,9 @@ pub fn share(h: HWND, p: &Path) -> windows::core::Result<()> {
         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
         let dir = temp_dir().join(format!("share-{ms}"));
         let _ = std::fs::create_dir_all(&dir);
-        let _ = std::fs::copy(p, dir.join(p.file_name().unwrap_or_default()));
+        // A second name for the same data where the drive allows it; recordings can be large.
+        let (from, to) = (p.to_path_buf(), dir.join(p.file_name().unwrap_or_default()));
+        let there = std::sync::Arc::new(std::sync::Mutex::new(std::fs::hard_link(&from, &to).is_ok()));
         let path = HSTRING::from(dir.as_path());
         // One request handler per window: an older one would hand out the previous picture.
         if let Some((m, token)) = SHARES.with(|s| s.borrow_mut().take()) {
@@ -398,12 +433,18 @@ pub fn share(h: HWND, p: &Path) -> windows::core::Result<()> {
                 let d = q.Data()?;
                 d.Properties()?.SetTitle(&HSTRING::from("Enstantane"))?;
                 let def = q.GetDeferral()?;
-                let path = path.clone();
+                let (path, from, to, there) = (path.clone(), from.clone(), to.clone(), there.clone());
                 // Both objects are agile WinRT objects; the crate just cannot know that.
                 let held = Held(d, def);
                 worker(move || {
                     let Held(d, def) = held.get();
                     let _ = (|| -> windows::core::Result<()> {
+                        if let Ok(mut there) = there.lock() {
+                            if !*there {
+                                std::fs::copy(&from, &to)?;
+                                *there = true;
+                            }
+                        }
                         let v = StorageFolder::GetFolderFromPathAsync(&path)?.join()?.GetItemsAsyncOverloadDefaultStartAndCount()?.join()?;
                         d.SetStorageItemsReadOnly(&v.cast::<windows_collections::IIterable<IStorageItem>>()?)
                     })();

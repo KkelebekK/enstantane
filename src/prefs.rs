@@ -1,5 +1,5 @@
 //! Settings window.
-use crate::app::{self, ACTS};
+use crate::app::{self, ACTS, ORDER};
 use crate::cfg::{self, Cfg};
 use crate::gfx::*;
 use crate::lang::{self, t};
@@ -20,7 +20,7 @@ struct Prefs {
     id: Id,
 }
 const W: f32 = 720.0;
-const H: f32 = 592.0;
+const H: f32 = 624.0;
 
 pub fn open() -> HWND {
     let m = mon_at(cursor());
@@ -99,6 +99,7 @@ impl Prefs {
         let pages = [
             (0xE713, t("General")),
             (0xE722, t("Capture")),
+            (0xE714, t("Recording")),
             (0xE73E, t("After capture")),
             (0xE74E, t("Saving")),
             (0xE765, t("Shortcuts")),
@@ -153,6 +154,17 @@ impl Prefs {
                 tog!(t("Scroll automatically in scrolling captures"), "", auto_scroll);
             }
             2 => {
+                tog!(t("Record computer sound"), "", rec_sound);
+                tog!(t("Record the microphone"), "", rec_mic);
+                tog!(t("Show the pointer in recordings"), "", rec_pointer);
+                pick!(t("Frames per second"), t("60 is smoother, 30 is lighter and makes smaller files"), &["30", "60"], c.rec_60 as usize, |c: &mut Cfg, i| c.rec_60 = i == 1);
+                pick!(t("Countdown"), "", &[t("Off"), "3", "5", "10"], [0, 3, 5, 10].iter().position(|d| *d == c.rec_count).unwrap_or(1), |c: &mut Cfg, i: usize| c.rec_count = [0, 3, 5, 10][i]);
+                let (id, q) = self.row(t("Recordings folder"), &out::film_folder().to_string_lossy());
+                if self.ui.btn(id, r(q.right() - 96.0 * k, q.cy() - 14.0 * k, 96.0 * k, 28.0 * k), t("Show"), false, true) {
+                    out::open(&out::film_folder().to_string_lossy());
+                }
+            }
+            3 => {
                 let acts = [t("Ask each time"), t("Save"), t("Save and copy"), t("Copy"), t("Open the editor")];
                 pick!(t("Do this right away"), "", &acts, c.action as usize, |c: &mut Cfg, i| c.action = i as u8);
                 tog!(t("Always copy to the clipboard too"), "", auto_copy);
@@ -164,7 +176,7 @@ impl Prefs {
                 pick!(t("Preview position"), "", &pos, c.preview_pos as usize, |c: &mut Cfg, i| c.preview_pos = i as u8);
                 tog!(t("Give the preview the keyboard"), t("Enter edits, Ctrl+C copies, Ctrl+S saves, Del discards"), preview_focus);
             }
-            3 => {
+            4 => {
                 let (id, q) = self.row(t("Folder"), &out::folder().to_string_lossy());
                 if self.ui.btn(id, r(q.right() - 96.0 * k, q.cy() - 14.0 * k, 96.0 * k, 28.0 * k), t("Choose…"), false, true) {
                     self.ui.reset();
@@ -192,10 +204,10 @@ impl Prefs {
                 pick!(t("Format"), "", &["PNG", "JPEG"], c.jpeg as usize, |c: &mut Cfg, i| c.jpeg = i == 1);
                 tog!(t("Save at 100% size"), t("Shrinks captures from scaled displays to their on-screen size"), downscale);
             }
-            4 => {
+            5 => {
                 self.prtsc(h);
                 let bad = app::failed_keys();
-                for (i, a) in ACTS.iter().enumerate() {
+                for (i, a) in ORDER.map(|i| (i, &ACTS[i])) {
                     let warn = bad.contains(&i) && self.rec.is_none();
                     let (id, q) = self.row(t(a.1), if warn { t("Another program is using this shortcut") } else { "" });
                     let on = self.rec == Some(i);
@@ -212,7 +224,7 @@ impl Prefs {
                     }
                 }
             }
-            5 => {
+            6 => {
                 tog!(t("Join lines into one paragraph"), "", join_lines);
                 tog!(t("Show the text after copying"), "", text_popup);
                 tog!(t("Look for QR codes too"), t("In text captures, the preview and the editor"), read_qr);
@@ -224,10 +236,10 @@ impl Prefs {
             _ => {
                 let g = self.ui.g();
                 g.text(concat!("Enstantane ", env!("CARGO_PKG_VERSION")), r(196.0 * k, 62.0 * k, 400.0 * k, 24.0 * k), 14.0 * k, SEMI, INK, Al::L);
-                let s = t("A small native screenshot tool for Windows. Everything stays on this computer: no account, no telemetry, no network access.\n\nInspired by the screenshot tools of Vorssaint for macOS. Independent project, own code, MIT licence.");
+                let s = t("A small native screenshot and recording tool for Windows. Everything stays on this computer: no account, no telemetry, no network access.\n\nInspired by the screenshot tools of Vorssaint for macOS. Independent project, own code, MIT licence.");
                 let l = layout(s, 13.0 * k, REG, (W - 230.0) * k);
                 g.draw_text(&l, (196.0 * k, 94.0 * k), DIM);
-                if self.ui.btn(7001, r(196.0 * k, 110.0 * k + l.h, 120.0 * k, 30.0 * k), "GitHub", false, true) {
+                if self.ui.btn(8001, r(196.0 * k, 110.0 * k + l.h, 120.0 * k, 30.0 * k), "GitHub", false, true) {
                     out::open("https://github.com/KkelebekK/enstantane");
                 }
             }

@@ -38,6 +38,7 @@ pub struct Preview {
     thumb: Img,
     secs: u32,
     saved: Option<PathBuf>,
+    film: Option<String>, // a recording: length and size
     qr: Vec<String>,
     press: Option<POINT>,
     hovering: bool,
@@ -47,6 +48,16 @@ const T_CLOSE: usize = 1;
 const JOB_QR: usize = 1;
 
 pub fn open(shot: Shot, saved: Option<PathBuf>, secs: u32) -> HWND {
+    build(shot, saved, secs, None)
+}
+/// A finished recording. `shot` is its first picture.
+pub fn open_film(shot: Shot, path: PathBuf, len: u32) -> HWND {
+    let kb = path.metadata().map_or(0.0, |m| m.len() as f64 / 1024.0);
+    let size = if kb < 1000.0 { format!("{kb:.0} KB") } else { format!("{:.1} MB", kb / 1024.0) };
+    let tag = format!("{} · {size}", crate::recbar::clock(len as u64));
+    build(shot, Some(path), 12, Some(tag))
+}
+fn build(shot: Shot, saved: Option<PathBuf>, secs: u32, film: Option<String>) -> HWND {
     let c = cfg::get();
     let m = mon_of_rect(&shot.at);
     let k = m.scale;
@@ -79,14 +90,17 @@ pub fn open(shot: Shot, saved: Option<PathBuf>, secs: u32) -> HWND {
     let x = x.clamp(wk.left + 10, (wk.right - w - 10).max(wk.left + 10));
     let y = y.clamp(wk.top + 10, (wk.bottom - h - 10).max(wk.top + 10));
     let thumb = shot.img.thumb((322.0 * k) as i32, (138.0 * k) as i32);
-    let mut p = Preview { ui: Ui::new(k), thumb, secs, saved, qr: vec![], press: None, hovering: false, menu: false, shot };
+    let scan = c.read_qr && film.is_none();
+    // A recording can end by itself while you type elsewhere, so its preview never takes the keyboard.
+    let focus = c.preview_focus && secs > 0 && film.is_none();
+    let mut p = Preview { ui: Ui::new(k), thumb, secs, saved, film, qr: vec![], press: None, hovering: false, menu: false, shot };
     p.ui.surface(w, h);
     let img = p.shot.img.clone();
-    let hw = popup(rc(x, y, x + w, y + h), c.preview_focus && secs > 0, Box::new(p));
+    let hw = popup(rc(x, y, x + w, y + h), focus, Box::new(p));
     if secs > 0 {
         timer(hw, T_CLOSE, secs * 1000);
     }
-    if c.read_qr {
+    if scan {
         let t = hw.0 as isize;
         worker(move || post_box(t, JOB_QR, crate::ocr::qr(&img)));
     }
@@ -107,16 +121,22 @@ impl Preview {
         if let Some(b) = g.bitmap(&self.thumb) {
             g.clip_rr(q, 4.0 * k, || g.image(&b, q, None, 1.0, false));
         }
+        if self.film.is_some() {
+            g.circle((area.cx(), area.cy()), 21.0 * k, C(0x16171A, 0.8));
+            g.icon(0xE768, r(area.cx() - 19.0 * k, area.cy() - 20.0 * k, 40.0 * k, 40.0 * k), 17.0 * k, INK);
+        }
         self.ui.hit(1, area);
         let mut act = 0;
         // Tools sit on the picture and only show up when the pointer does.
         let over = self.hovering;
         if over {
-            let icons = [(10, 0xE8D2, t("Copy text")), (11, 0xE72D, t("Share")), (12, 0xE718, t("Pin to screen"))];
+            let icons = [(11, 0xE72D, t("Share")), (10, 0xE8D2, t("Copy text")), (12, 0xE718, t("Pin to screen"))];
+            let icons = &icons[..if self.film.is_some() { 1 } else { 3 }];
+            let n = icons.len() as f32;
             let bw = 32.0 * k;
-            let bar = r(area.right() - 6.0 * k - 3.0 * bw, area.y + 6.0 * k, 3.0 * bw, 30.0 * k);
+            let bar = r(area.right() - 6.0 * k - n * bw, area.y + 6.0 * k, n * bw, 30.0 * k);
             self.ui.g().fill_rr(bar, 7.0 * k, C(0x16171A, 0.88));
-            for (i, (id, ic, tip)) in icons.into_iter().enumerate() {
+            for (i, &(id, ic, tip)) in icons.iter().enumerate() {
                 if self.ui.icon_btn(id, r(bar.x + i as f32 * bw, bar.y, bw, bar.h), ic, tip, false, true) {
                     act = id;
                 }
@@ -130,7 +150,7 @@ impl Preview {
             }
         }
         let g = self.ui.g();
-        let s = format!("{} × {}", self.shot.img.w, self.shot.img.h);
+        let s = self.film.clone().unwrap_or_else(|| format!("{} × {}", self.shot.img.w, self.shot.img.h));
         let l = layout(&s, 11.0 * k, REG, 0.0);
         let tag = r(area.x + 6.0 * k, area.bottom() - 24.0 * k, l.w + 14.0 * k, 18.0 * k);
         g.fill_rr(tag, 5.0 * k, C(0x16171A, 0.8));
@@ -148,7 +168,7 @@ impl Preview {
             x += 38.0;
         }
         let right = 336.0;
-        if self.ui.primary(24, b(right - 82.0, 82.0), t("Edit")) {
+        if self.ui.primary(24, b(right - 82.0, 82.0), if self.film.is_some() { t("Play") } else { t("Edit") }) {
             act = 24;
         }
         if self.ui.btn(23, b(right - 82.0 - 84.0, 78.0), t("Copy"), false, true) {
@@ -166,6 +186,33 @@ impl Preview {
 
     fn act(&mut self, h: HWND, a: u32) {
         let s = self.shot.clone();
+        if let (true, Some(p)) = (self.film.is_some(), self.saved.clone()) {
+            match a {
+                11 => {
+                    kill_timer(h, T_CLOSE);
+                    self.secs = 0;
+                    if let Err(e) = out::share(h, &p) {
+                        toast(&e.message(), None);
+                    }
+                    return;
+                }
+                23 => {
+                    if out::copy_file(h, &p) {
+                        toast(t("Recording copied"), None);
+                        close(h);
+                    } else {
+                        beep();
+                    }
+                    return;
+                }
+                24 => {
+                    close(h);
+                    return out::open(&p.to_string_lossy());
+                }
+                10 | 12 => return,
+                _ => {}
+            }
+        }
         match a {
             10 => {
                 close(h);
@@ -240,7 +287,11 @@ impl Win for Preview {
                         self.ui.input(h, WM_LBUTTONUP, w, LPARAM(-1));
                         self.ui.reset();
                         let s = &self.shot;
-                        if let Some(p) = out::temp_file(&out::default_name(), "png", &s.img.png(s.scale, true)) {
+                        let p = match &self.saved {
+                            Some(p) if self.film.is_some() => Some(p.clone()),
+                            _ => out::temp_file(&out::default_name(), "png", &s.img.png(s.scale, true)),
+                        };
+                        if let Some(p) = p {
                             if out::drag_file(h, &p) {
                                 close(h);
                             }
