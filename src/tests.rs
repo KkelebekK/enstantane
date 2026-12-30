@@ -335,15 +335,24 @@ fn long_pictures_open_at_full_size() {
 }
 
 #[test]
-fn highlighter_shows_on_light_and_dark() {
+fn highlighter_shows_on_everything() {
     com();
-    let base = page(1040, 640); // dark side bar on the left, light page on the right
     let c = cfg::Cfg { wm: 0, ..Default::default() };
-    for (color, x) in (0..6u8).flat_map(|c| [(c, 60.0f32), (c, 700.0)]) {
-        let m = [mark(1, Kind::High, (x, 340.0), (x + 120.0, 360.0), color)];
-        let i = flatten(&base, &m, &Cache::default(), &mut Default::default(), &c, 1.0, false);
-        let (p, q) = (i.at(x as i32 + 118, 341), base.at(x as i32 + 118, 341));
-        let d: u32 = [0, 8, 16].iter().map(|s| (p >> s & 255).abs_diff(q >> s & 255)).sum();
-        assert!(d > 60, "colour {color} at {x}: {q:08x} -> {p:08x}");
+    // greys from black to white, some colours, and a half dark, half light picture
+    let grey = (0..=15u32).map(|v| v * 17 * 0x010101);
+    for bg in grey.chain([0x1E1E2E, 0x0D47A1, 0x7A1F1F, 0x2E7D32, 0x8899AA]) {
+        let mut base = Img::new(80, 40);
+        for (i, p) in base.px.iter_mut().enumerate() {
+            *p = 0xFF000000 | if i % 80 < 40 { bg } else { bg ^ 0xFFFFFF };
+        }
+        for color in 0..6u8 {
+            let m = [mark(1, Kind::High, (10.0, 10.0), (70.0, 30.0), color)];
+            let i = flatten(&base, &m, &Cache::default(), &mut Default::default(), &c, 1.0, false);
+            for x in [20, 60] {
+                let (p, q) = (i.at(x, 20), base.at(x, 20));
+                let d: u32 = [0, 8, 16].iter().map(|s| (p >> s & 255).abs_diff(q >> s & 255)).sum();
+                assert!(d > 40, "colour {color} at {x}: {q:08x} -> {p:08x}");
+            }
+        }
     }
 }

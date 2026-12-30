@@ -1,8 +1,8 @@
 1 ICON "enstantane.ico"
 1 24 "app.manifest"
 1 VERSIONINFO
-FILEVERSION 1,0,3,0
-PRODUCTVERSION 1,0,3,0
+FILEVERSION 1,0,4,0
+PRODUCTVERSION 1,0,4,0
 FILEOS 0x40004
 FILETYPE 1
 BEGIN
@@ -12,8 +12,8 @@ BEGIN
     BEGIN
       VALUE "FileDescription", "Enstantane"
       VALUE "ProductName", "Enstantane"
-      VALUE "FileVersion", "1.0.3"
-      VALUE "ProductVersion", "1.0.3"
+      VALUE "FileVersion", "1.0.4"
+      VALUE "ProductVersion", "1.0.4"
       VALUE "OriginalFilename", "enstantane.exe"
       VALUE "LegalCopyright", "MIT licence, (c) 2026 KkelebekK"
     END

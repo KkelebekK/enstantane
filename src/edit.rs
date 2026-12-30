@@ -1247,6 +1247,11 @@ impl Edit {
                     self.drag = Drag::Expand { side: (sx, sy), start: p };
                 }
             }
+            // Strokes often start on or next to the last one: always a new one. A click still picks a mark.
+            High | Pen => {
+                self.sel = None;
+                self.drag = Drag::New { from: p, moved: false };
+            }
             _ => {
                 if let Some(i) = self.hit_handle(x, y) {
                     let m = self.marks[self.selected().unwrap()].clone();
@@ -1334,11 +1339,12 @@ impl Edit {
                             v.push(p);
                         }
                     } else {
-                        m.b = if !sq { p } else if m.liney() { snap45(m.a, p) } else { snap_sq(m.a, p) };
+                        m.b = if !sq { p } else if m.liney() { snap45(from, p) } else { snap_sq(from, p) };
                         if m.kind == Kind::High {
-                            // A straight swipe works like a real marker: never thinner than a line of text.
-                            let (mid, half) = ((from.1 + m.b.1) / 2.0, (from.1 - m.b.1).abs().max(thick) / 2.0);
-                            (m.a.1, m.b.1) = (mid - half, mid + half);
+                            // A straight swipe works like a real marker, in any direction: never thinner than a line of text.
+                            let f = |a: f32, b: f32| ((a + b - (a - b).abs().max(thick)) / 2.0, (a + b + (a - b).abs().max(thick)) / 2.0);
+                            let ((x0, x1), (y0, y1)) = (f(from.0, m.b.0), f(from.1, m.b.1));
+                            (m.a, m.b) = ((x0, y0), (x1, y1));
                         }
                     }
                 }
@@ -1422,7 +1428,7 @@ impl Edit {
                             self.marks.pop();
                             self.undo.pop();
                         } else {
-                            self.sel = Some(id);
+                            self.sel = Some(id).filter(|_| !matches!(self.tool, High | Pen));
                         }
                     }
                 } else {

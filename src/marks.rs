@@ -386,16 +386,8 @@ impl Paint<'_> {
             }
             Kind::Arrow { style, seed } => self.arrow(m, *style, *seed, col),
             Kind::High => {
-                // white mixed with 42% colour, combined per channel with what is below
-                let c = COLORS[m.color as usize & 7];
-                let dark = self.is_dark(m.bounds());
-                let mix = |s: u32| {
-                    let v = (c >> s & 255) as f32;
-                    (if dark { 0.5 * v } else { 255.0 - 0.42 * (255.0 - v) }) as u32
-                };
-                let c = mix(16) << 16 | mix(8) << 8 | mix(0);
-                let f = || g.fill(m.bounds(), C(c, 1.0));
-                if dark { g.lighten(f) } else { g.darken(f) }
+                // Plain see-through colour: the only way that shows on light, dark, grey and mixed pictures alike.
+                g.fill(m.bounds(), C(COLORS[m.color as usize & 7], 0.42));
             }
             Kind::Solid => g.fill(m.bounds(), col),
             Kind::Blur { style, level, text } => self.blur(m, *style, *level, *text, below),
@@ -432,22 +424,6 @@ impl Paint<'_> {
         }
     }
 
-    /// Is most of this area dark? Darkening would not show there.
-    fn is_dark(&self, q: R) -> bool {
-        const N: i32 = 24;
-        let (mut dark, mut all) = (0, 0);
-        for j in 0..N {
-            for i in 0..N {
-                let (x, y) = ((q.x + (i as f32 + 0.5) / N as f32 * q.w) as i32, (q.y + (j as f32 + 0.5) / N as f32 * q.h) as i32);
-                if x >= 0 && y >= 0 && x < self.base.w && y < self.base.h {
-                    let p = self.base.at(x, y);
-                    all += 1;
-                    dark += (((p >> 16 & 255) * 77 + (p >> 8 & 255) * 150 + (p & 255) * 29) >> 8 < 110) as i32;
-                }
-            }
-        }
-        dark * 2 > all
-    }
     fn arrow(&self, m: &Mark, style: u8, seed: u32, col: C) {
         let (g, w) = (self.g, m.width);
         let (dx, dy) = (m.b.0 - m.a.0, m.b.1 - m.a.1);

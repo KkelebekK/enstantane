@@ -353,30 +353,6 @@ impl Gfx {
             std::mem::ManuallyDrop::drop(&mut p.geometricMask);
         }
     }
-    /// Draw `f` with per-channel minimum: a highlighter that never washes out text.
-    pub fn darken(&self, f: impl FnOnce()) {
-        unsafe {
-            if let Some(d) = &self.dc {
-                d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_MIN);
-                f();
-                d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-            } else {
-                f();
-            }
-        }
-    }
-    /// Per-channel maximum: the same highlighter for dark pictures.
-    pub fn lighten(&self, f: impl FnOnce()) {
-        unsafe {
-            if let Some(d) = &self.dc {
-                d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_MAX);
-                f();
-                d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-            } else {
-                f();
-            }
-        }
-    }
     /// Replace instead of blend.
     pub fn copying(&self, f: impl FnOnce()) {
         unsafe {
