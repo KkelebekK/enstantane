@@ -365,6 +365,18 @@ impl Gfx {
             }
         }
     }
+    /// Per-channel maximum: the same highlighter for dark pictures.
+    pub fn lighten(&self, f: impl FnOnce()) {
+        unsafe {
+            if let Some(d) = &self.dc {
+                d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_MAX);
+                f();
+                d.SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+            } else {
+                f();
+            }
+        }
+    }
     /// Replace instead of blend.
     pub fn copying(&self, f: impl FnOnce()) {
         unsafe {

@@ -1306,6 +1306,7 @@ impl Edit {
             Drag::None => return,
             Drag::New { from, moved } => {
                 let from = *from;
+                let thick = 18.0 * self.s;
                 if !*moved {
                     if !far || matches!(self.tool, Text | Num | Sticker) {
                         return;
@@ -1334,6 +1335,11 @@ impl Edit {
                         }
                     } else {
                         m.b = if !sq { p } else if m.liney() { snap45(m.a, p) } else { snap_sq(m.a, p) };
+                        if m.kind == Kind::High {
+                            // A straight swipe works like a real marker: never thinner than a line of text.
+                            let (mid, half) = ((from.1 + m.b.1) / 2.0, (from.1 - m.b.1).abs().max(thick) / 2.0);
+                            (m.a.1, m.b.1) = (mid - half, mid + half);
+                        }
                     }
                 }
             }

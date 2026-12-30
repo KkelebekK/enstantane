@@ -333,3 +333,17 @@ fn long_pictures_open_at_full_size() {
     let (o, _) = Img::decode(&p, crate::img::OPEN).unwrap();
     assert_eq!((o.w, o.h), (900, 20000));
 }
+
+#[test]
+fn highlighter_shows_on_light_and_dark() {
+    com();
+    let base = page(1040, 640); // dark side bar on the left, light page on the right
+    let c = cfg::Cfg { wm: 0, ..Default::default() };
+    for (color, x) in (0..6u8).flat_map(|c| [(c, 60.0f32), (c, 700.0)]) {
+        let m = [mark(1, Kind::High, (x, 340.0), (x + 120.0, 360.0), color)];
+        let i = flatten(&base, &m, &Cache::default(), &mut Default::default(), &c, 1.0, false);
+        let (p, q) = (i.at(x as i32 + 118, 341), base.at(x as i32 + 118, 341));
+        let d: u32 = [0, 8, 16].iter().map(|s| (p >> s & 255).abs_diff(q >> s & 255)).sum();
+        assert!(d > 60, "colour {color} at {x}: {q:08x} -> {p:08x}");
+    }
+}
